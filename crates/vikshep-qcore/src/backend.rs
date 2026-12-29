@@ -7,6 +7,7 @@
 //! MUST then have the same bytes as the defaults.
 
 use crate::arith::C32;
+use crate::driver::Driver;
 use crate::error::QError;
 use crate::pauli::PauliString;
 use crate::reference::{self, SumTree};
@@ -33,6 +34,15 @@ pub trait StateBackend {
 
     /// Copy the state to the host.
     fn read(&self) -> Result<Vec<f32>, QError>;
+
+    /// The kernel module that drives the device this backend computes on,
+    /// when it computes on one and the module is known. The simulator
+    /// records it in `execution.driver` of the run manifest (VQS-1 section
+    /// 10.3), which no hash covers. The default is `None`: a backend that
+    /// does not use a device, such as the CPU reference, records nothing.
+    fn driver(&self) -> Option<Driver> {
+        None
+    }
 
     /// Probability of every basis state (VQS-1 section 7.1).
     fn probabilities(&self) -> Result<Vec<f32>, QError> {
@@ -82,6 +92,9 @@ impl<T: StateBackend + ?Sized> StateBackend for Box<T> {
     fn read(&self) -> Result<Vec<f32>, QError> {
         (**self).read()
     }
+    fn driver(&self) -> Option<Driver> {
+        (**self).driver()
+    }
     fn probabilities(&self) -> Result<Vec<f32>, QError> {
         (**self).probabilities()
     }
@@ -115,6 +128,9 @@ impl<T: StateBackend + ?Sized> StateBackend for &mut T {
     fn read(&self) -> Result<Vec<f32>, QError> {
         (**self).read()
     }
+    fn driver(&self) -> Option<Driver> {
+        (**self).driver()
+    }
     fn probabilities(&self) -> Result<Vec<f32>, QError> {
         (**self).probabilities()
     }
@@ -126,5 +142,106 @@ impl<T: StateBackend + ?Sized> StateBackend for &mut T {
     }
     fn expectation(&self, pauli: &PauliString) -> Result<f32, QError> {
         (**self).expectation(pauli)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A backend on a pretend device, with only the required methods besides
+    /// `driver`.
+    struct OnDevice(Option<Driver>);
+
+    impl StateBackend for OnDevice {
+        fn name(&self) -> &str {
+            "device"
+        }
+        fn n_qubits(&self) -> u32 {
+            0
+        }
+        fn reset(&mut self, _: u32) -> Result<(), QError> {
+            Ok(())
+        }
+        fn load(&mut self, _: u32, _: &[f32]) -> Result<(), QError> {
+            Ok(())
+        }
+        fn apply(&mut self, _: &[C32], _: &[u32], _: &[u32]) -> Result<(), QError> {
+            Ok(())
+        }
+        fn read(&self) -> Result<Vec<f32>, QError> {
+            Ok(Vec::new())
+        }
+        fn driver(&self) -> Option<Driver> {
+            self.0.clone()
+        }
+    }
+
+    /// A backend that does not override `driver`.
+    struct NoDevice;
+
+    impl StateBackend for NoDevice {
+        fn name(&self) -> &str {
+            "none"
+        }
+        fn n_qubits(&self) -> u32 {
+            0
+        }
+        fn reset(&mut self, _: u32) -> Result<(), QError> {
+            Ok(())
+        }
+        fn load(&mut self, _: u32, _: &[f32]) -> Result<(), QError> {
+            Ok(())
+        }
+        fn apply(&mut self, _: &[C32], _: &[u32], _: &[u32]) -> Result<(), QError> {
+            Ok(())
+        }
+        fn read(&self) -> Result<Vec<f32>, QError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn nvidia_rs() -> Driver {
+        Driver {
+            module: "nvidia_rs".into(),
+            version: Some("0.3.1".into()),
+            srcversion: None,
+        }
+    }
+
+    /// Calls `driver` through the impl for `B`, not through auto-deref.
+    fn driver_of<B: StateBackend>(backend: B) -> Option<Driver> {
+        backend.driver()
+    }
+
+    #[test]
+    fn the_default_is_no_driver() {
+        assert_eq!(NoDevice.driver(), None);
+    }
+
+    #[test]
+    fn a_boxed_backend_forwards_driver() {
+        let boxed: Box<dyn StateBackend> = Box::new(OnDevice(Some(nvidia_rs())));
+        assert_eq!(driver_of(boxed), Some(nvidia_rs()));
+        let boxed: Box<dyn StateBackend> = Box::new(OnDevice(None));
+        assert_eq!(driver_of(boxed), None);
+        let boxed: Box<dyn StateBackend> = Box::new(NoDevice);
+        assert_eq!(driver_of(boxed), None);
+        // Boxes of boxes.
+        let nested: Box<Box<dyn StateBackend>> = Box::new(Box::new(OnDevice(Some(nvidia_rs()))));
+        assert_eq!(driver_of(nested), Some(nvidia_rs()));
+    }
+
+    #[test]
+    fn a_borrowed_backend_forwards_driver() {
+        let mut concrete = OnDevice(Some(nvidia_rs()));
+        assert_eq!(driver_of(&mut concrete), Some(nvidia_rs()));
+        let borrowed: &mut dyn StateBackend = &mut concrete;
+        assert_eq!(driver_of(borrowed), Some(nvidia_rs()));
+        let mut none = NoDevice;
+        assert_eq!(driver_of(&mut none), None);
+        // A borrowed box.
+        let mut boxed: Box<dyn StateBackend> = Box::new(OnDevice(Some(nvidia_rs())));
+        assert_eq!(driver_of(&mut boxed), Some(nvidia_rs()));
     }
 }

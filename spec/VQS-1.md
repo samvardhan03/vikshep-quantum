@@ -403,6 +403,7 @@ with these members:
 | `n_ops` | number of those operations |
 | `state` | `{"dtype": "float32", "oid": OID, "shape": [2^n, 2]}` |
 | `execution` | `{"backend", "platform", "package_version"}` |
+| `execution.driver` | Optional. `{"module", "version", "srcversion"}`: the kernel module the GPU is bound to (for example `"nvidia"` or `"nvidia_rs"`, from the PCI device's `driver` link in sysfs) and the `version` and `srcversion` of that module, each a string or `null` when unknown. Absent when the backend does not compute on a device or its driver cannot be determined. Covered by no hash. |
 | `manifest_hash` | see below |
 
 `manifest_hash` is the lowercase hex SHA3-256 of the canonical form of the
