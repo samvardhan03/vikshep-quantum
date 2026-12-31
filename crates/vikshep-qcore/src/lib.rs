@@ -5,6 +5,8 @@
 //! * [`arith`]: Tier-1 binary32 operations and complex arithmetic (section 4).
 //! * [`gates`]: gate matrices, built on the host and rounded once (section 6).
 //! * [`circuit`]: operations, circuits and their canonical form (section 10).
+//! * [`driver`]: the kernel module that drives a GPU, for the run record
+//!   (section 10.3).
 //! * [`pauli`]: Pauli strings for expectation values (section 9).
 //! * [`reference`]: the normative kernels over a host slice: gate
 //!   application, probability tree, sampling and expectation values
@@ -18,6 +20,7 @@
 pub mod arith;
 pub mod backend;
 pub mod circuit;
+pub mod driver;
 pub mod error;
 pub mod gates;
 pub mod pauli;
@@ -26,6 +29,7 @@ pub mod reference;
 pub use arith::C32;
 pub use backend::StateBackend;
 pub use circuit::{Circuit, Op};
+pub use driver::Driver;
 pub use error::QError;
 pub use gates::Gate;
 pub use pauli::{Pauli, PauliString};

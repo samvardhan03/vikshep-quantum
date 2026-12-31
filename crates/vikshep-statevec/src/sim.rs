@@ -207,17 +207,28 @@ impl<B: StateBackend> Simulator<B> {
             .digest()
             .map_err(|e| QError::Backend(e.to_string()))?;
         let mut all = hashed;
-        all.push((
-            "execution",
-            object([
-                ("backend", Value::Str(self.backend.name().into())),
-                ("platform", Value::Str(PLATFORM.into())),
-                (
-                    "package_version",
-                    Value::Str(env!("CARGO_PKG_VERSION").into()),
-                ),
-            ]),
-        ));
+        let mut execution = vec![
+            ("backend", Value::Str(self.backend.name().into())),
+            ("platform", Value::Str(PLATFORM.into())),
+            (
+                "package_version",
+                Value::Str(env!("CARGO_PKG_VERSION").into()),
+            ),
+        ];
+        // Only a backend that computes on a device with a known driver
+        // writes this member.
+        if let Some(driver) = self.backend.driver() {
+            let text = |s: Option<String>| s.map_or(Value::Null, Value::Str);
+            execution.push((
+                "driver",
+                object([
+                    ("module", Value::Str(driver.module)),
+                    ("version", text(driver.version)),
+                    ("srcversion", text(driver.srcversion)),
+                ]),
+            ));
+        }
+        all.push(("execution", object(execution)));
         all.push(("manifest_hash", Value::Str(manifest_hash)));
         Ok(object(all))
     }
@@ -235,7 +246,128 @@ impl<B: StateBackend> Simulator<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vikshep_qcore::Gate;
+    use vikshep_qcore::{C32, Driver, Gate};
+
+    /// The CPU backend, reported as running on a GPU bound to `driver`.
+    struct OnGpu {
+        inner: CpuBackend,
+        driver: Option<Driver>,
+    }
+
+    impl StateBackend for OnGpu {
+        fn name(&self) -> &str {
+            "gpu"
+        }
+        fn n_qubits(&self) -> u32 {
+            self.inner.n_qubits()
+        }
+        fn reset(&mut self, n: u32) -> Result<(), QError> {
+            self.inner.reset(n)
+        }
+        fn load(&mut self, n: u32, a: &[f32]) -> Result<(), QError> {
+            self.inner.load(n, a)
+        }
+        fn apply(&mut self, m: &[C32], t: &[u32], c: &[u32]) -> Result<(), QError> {
+            self.inner.apply(m, t, c)
+        }
+        fn read(&self) -> Result<Vec<f32>, QError> {
+            self.inner.read()
+        }
+        fn driver(&self) -> Option<Driver> {
+            self.driver.clone()
+        }
+    }
+
+    fn on_gpu(driver: Option<Driver>) -> OnGpu {
+        OnGpu {
+            inner: CpuBackend::new(3).unwrap(),
+            driver,
+        }
+    }
+
+    fn bell_plus<B: StateBackend>(backend: B) -> Simulator<B> {
+        let mut c = Circuit::new(3).unwrap();
+        c.h(0).unwrap().cx(0, 1).unwrap().rz(0.25, 2).unwrap();
+        let mut sim = Simulator::with_backend(backend, 3).unwrap();
+        sim.run(&c).unwrap();
+        sim
+    }
+
+    fn manifest_hash(manifest: &str) -> &str {
+        let at = manifest.find(r#""manifest_hash":""#).unwrap() + 17;
+        &manifest[at..at + 64]
+    }
+
+    #[test]
+    fn the_cpu_manifest_has_no_driver() {
+        let m = bell_plus(CpuBackend::new(3).unwrap()).manifest().unwrap();
+        assert!(!m.contains("driver"), "{m}");
+        assert!(m.contains(r#""backend":"cpu""#));
+        assert!(m.contains(r#""package_version":""#));
+        assert!(m.contains(r#""platform":""#));
+        // A backend that reports no driver is the same.
+        let none = bell_plus(on_gpu(None)).manifest().unwrap();
+        assert!(!none.contains("driver"), "{none}");
+    }
+
+    #[test]
+    fn a_driver_is_written_in_execution_and_covered_by_no_hash() {
+        let driver = Driver {
+            module: "nvidia_rs".into(),
+            version: Some("0.3.1".into()),
+            srcversion: Some("FEDCBA987654321".into()),
+        };
+        let cpu = bell_plus(CpuBackend::new(3).unwrap());
+        let gpu = bell_plus(on_gpu(Some(driver.clone())));
+        let m = gpu.manifest().unwrap();
+        let record =
+            r#""driver":{"module":"nvidia_rs","srcversion":"FEDCBA987654321","version":"0.3.1"}"#;
+        assert!(m.contains(record), "{m}");
+        // It is inside `execution`, which comes before `manifest_hash`.
+        assert!(m.find(r#""execution":{"#).unwrap() < m.find(record).unwrap());
+        assert!(m.find(record).unwrap() < m.find(r#""manifest_hash""#).unwrap());
+        // Same hash, same state, whatever the driver.
+        assert_eq!(manifest_hash(&m), manifest_hash(&cpu.manifest().unwrap()));
+        assert_eq!(gpu.state_oid().unwrap(), cpu.state_oid().unwrap());
+        // Another driver changes `execution` only.
+        let other = Driver {
+            module: "nvidia".into(),
+            ..driver
+        };
+        let m2 = bell_plus(on_gpu(Some(other))).manifest().unwrap();
+        assert_ne!(m, m2);
+        assert_eq!(manifest_hash(&m), manifest_hash(&m2));
+    }
+
+    #[test]
+    fn a_missing_version_is_null() {
+        let driver = Driver {
+            module: "nvidia".into(),
+            version: None,
+            srcversion: None,
+        };
+        let m = bell_plus(on_gpu(Some(driver))).manifest().unwrap();
+        assert!(
+            m.contains(r#""driver":{"module":"nvidia","srcversion":null,"version":null}"#),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn the_driver_of_a_boxed_or_borrowed_backend_is_recorded() {
+        let driver = Driver {
+            module: "nvidia_rs".into(),
+            version: Some("0.3.1".into()),
+            srcversion: None,
+        };
+        let record = r#""driver":{"module":"nvidia_rs","srcversion":null,"version":"0.3.1"}"#;
+        let boxed: Box<dyn StateBackend> = Box::new(on_gpu(Some(driver.clone())));
+        assert!(bell_plus(boxed).manifest().unwrap().contains(record));
+        let mut gpu = on_gpu(Some(driver));
+        assert!(bell_plus(&mut gpu).manifest().unwrap().contains(record));
+        let cpu: Box<dyn StateBackend> = Box::new(CpuBackend::new(3).unwrap());
+        assert!(!bell_plus(cpu).manifest().unwrap().contains("driver"));
+    }
 
     #[test]
     fn rejected_operations_do_not_change_the_state_or_the_record() {

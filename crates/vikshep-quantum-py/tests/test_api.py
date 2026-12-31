@@ -223,6 +223,18 @@ def test_thread_count_and_manifest_hash():
     assert results[0] == results[1] == results[2]
 
 
+def test_the_cpu_manifest_has_no_driver_record():
+    c = vq.Circuit(2)
+    c.h(0)
+    c.cx(0, 1)
+    sim = vq.Simulator(2)
+    sim.run(c)
+    m = json.loads(sim.manifest())
+    assert "driver" not in m
+    assert "driver" not in m["execution"]
+    assert set(m["execution"]) == {"backend", "platform", "package_version"}
+
+
 def test_load_state_changes_the_manifest_but_not_the_state_bytes():
     a = vq.Simulator(2)
     b = vq.Simulator(2)
